@@ -3,6 +3,7 @@
   postgres:
     image: postgres:18
     container_name: nexus-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -23,6 +24,7 @@
       context: .
       dockerfile: src/Api/Dockerfile
     container_name: nexus-api
+    restart: unless-stopped
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__NexusDatabase: Host=postgres;Port=5432;Database=nexus;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};GSS Encryption Mode=Disable
@@ -57,6 +59,7 @@
       context: ./src/Auth
       dockerfile: Dockerfile
     container_name: nexus-auth
+    restart: unless-stopped
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
@@ -91,6 +94,7 @@
   rabbitmq:
     image: rabbitmq:4-management
     container_name: nexus-rabbitmq
+    restart: unless-stopped
     hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
@@ -112,6 +116,7 @@
       context: .
       dockerfile: src/TelemetryWorker/Dockerfile
     container_name: nexus-telemetry-worker
+    restart: unless-stopped
     environment:
       DOTNET_ENVIRONMENT: Development
       ConnectionStrings__NexusDatabase: Host=postgres;Port=5432;Database=nexus;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};GSS Encryption Mode=Disable
@@ -135,6 +140,7 @@
   traefik:
     image: traefik:v3.6.1
     container_name: nexus-traefik
+    restart: unless-stopped
     command:
       - "--api.dashboard=true"
       - "--api.insecure=false"
@@ -156,6 +162,7 @@
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.17.1
     container_name: nexus-postgres-exporter
+    restart: unless-stopped
     environment:
       DATA_SOURCE_URI: postgres:5432/nexus?sslmode=disable
       DATA_SOURCE_USER: ${POSTGRES_EXPORTER_USER}
@@ -170,6 +177,7 @@
   prometheus:
     image: prom/prometheus:v3.8.0
     container_name: nexus-prometheus
+    restart: unless-stopped
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -189,6 +197,7 @@
   loki:
     image: grafana/loki:3.6.3
     container_name: nexus-loki
+    restart: unless-stopped
     command:
       - "-config.file=/etc/loki/config.yaml"
     volumes:
@@ -200,6 +209,7 @@
   tempo:
     image: grafana/tempo:2.9.0
     container_name: nexus-tempo
+    restart: unless-stopped
     command:
       - "-config.file=/etc/tempo.yaml"
     volumes:
@@ -211,6 +221,7 @@
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.165.0
     container_name: nexus-otel-collector
+    restart: unless-stopped
     command:
       - "--config=/etc/otelcol-contrib/config.yaml"
     volumes:
@@ -225,6 +236,7 @@
   grafana:
     image: grafana/grafana:12.3.0
     container_name: nexus-grafana
+    restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}

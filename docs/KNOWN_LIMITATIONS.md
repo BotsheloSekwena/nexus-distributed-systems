@@ -134,13 +134,17 @@ The current messaging implementation uses a configurable retry delay and maximum
 
 **Future improvement:** Consider exponential backoff, operational alerting and controlled automated recovery procedures where appropriate.
 
-## 16. Auth Service Database Resilience
+## 16. Auth Service Database Resilience — Resolved in Phase 9
 
-The Auth Service uses a single long-lived `pg.Client` (`src/Auth/db.js`) with no `error` handler or reconnection. No Docker Compose service defines a restart policy.
+Identified during Phase 8: the Auth Service used a single long-lived `pg.Client` with no `error` handler, and no service defined a restart policy. When PostgreSQL restarted, the Auth Service terminated on an unhandled `57P01` error and remained stopped.
 
-**Impact:** Identified during Phase 8 failure testing. When PostgreSQL restarted, the Auth Service process terminated on an unhandled connection error (`57P01`) and remained stopped. All protected API requests then failed with HTTP 503 until Auth was started manually. Even with an error handler, the single connection would not recover on its own.
+**Resolution (Phase 9):** the client was replaced with a `pg.Pool` with error handling and a 2-second connection timeout, and `restart: unless-stopped` was added to all services. Verified in [failure experiment 9.2](failure-testing/02-database-failure.md) (26-second and 74-second outages) and [9.5](failure-testing/05-recovery.md).
 
-**Future improvement:** Replace the single client with a `pg.Pool`, handle pool errors, and define restart policies (for example `restart: unless-stopped`) for long-running services.
+## 16a. Failure-Handling Gaps Identified in Phase 9
+
+Phase 9 failure testing recorded further open findings, including gateway `404` responses for unavailable services, a database health check that returns `200` when unhealthy, a RabbitMQ health check that reports healthy before the broker is ready, a worker that crashes rather than retries when the broker is unavailable at start-up, and the absence of alert rules.
+
+**Details:** see the findings register in [Failure Testing](failure-testing/README.md#5-findings-register).
 
 ## 17. Auth Service Log Export
 
@@ -165,6 +169,8 @@ Several characteristics of the Telemetry Worker metrics affect how they are pres
 ## 19. Telemetry Worker Health Check
 
 The Telemetry Worker has no Docker health check. Its state is visible through logs, RabbitMQ consumer counts and the dashboard, but not through `docker compose ps`.
+
+Since Phase 9, a restart policy restarts the worker if its process exits. A worker that is running but not consuming would still not be detected.
 
 **Future improvement:** Add a health check reflecting broker connectivity and consumer state.
 

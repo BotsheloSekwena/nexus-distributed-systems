@@ -271,8 +271,8 @@ app.use((error, req, res, next) => {
     });
 });
 
-// Start the Auth service after establishing its database connection.
-db.connect()
+// Start the Auth service after verifying that the database is reachable.
+db.query("SELECT 1")
     .then(() => {
         console.log("Connected to PostgreSQL");
 
