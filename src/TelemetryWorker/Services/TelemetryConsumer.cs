@@ -26,6 +26,10 @@ public sealed class TelemetryConsumer : BackgroundService
     private const string RetryCountHeader = "x-retry-count";
     private const int SupportedSchemaVersion = 1;
 
+    // Read by the Docker health check in docker-compose.yml.
+    private const string HeartbeatPath = "/tmp/worker-heartbeat";
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(10);
+
     private readonly RabbitMqOptions _options;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<TelemetryConsumer> _logger;
@@ -63,7 +67,8 @@ public sealed class TelemetryConsumer : BackgroundService
             };
 
             _connection =
-                await factory.CreateConnectionAsync(stoppingToken);
+                await RabbitMqConnector.ConnectWithRetryAsync(
+                    factory, _logger, "telemetry consumption", stoppingToken);
 
             _consumerChannel =
                 await _connection.CreateChannelAsync(
@@ -105,7 +110,19 @@ public sealed class TelemetryConsumer : BackgroundService
             _logger.LogInformation(
                 "Telemetry consumer listening to infrastructure and sensor queues.");
 
-            await Task.Delay(Timeout.Infinite, stoppingToken);
+            // Heartbeat for the Docker health check: refreshed only while the
+            // broker connection and consumer channel are open, so a worker that
+            // is running but not consuming becomes unhealthy.
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                if (_connection is { IsOpen: true } &&
+                    _consumerChannel is { IsOpen: true })
+                {
+                    await WriteHeartbeatAsync(stoppingToken);
+                }
+
+                await Task.Delay(HeartbeatInterval, stoppingToken);
+            }
         }
         catch (OperationCanceledException)
             when (stoppingToken.IsCancellationRequested)
@@ -422,6 +439,25 @@ public sealed class TelemetryConsumer : BackgroundService
             ContentType = eventArgs.BasicProperties.ContentType,
             Headers = headers
         };
+    }
+
+    /// <summary>
+    /// Records that the consumer is connected. A failed write is logged but does
+    /// not stop the worker; the health check will report the stale heartbeat.
+    /// </summary>
+    private async Task WriteHeartbeatAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await File.WriteAllTextAsync(
+                HeartbeatPath,
+                DateTimeOffset.UtcNow.ToString("O"),
+                cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(exception, "Could not write worker heartbeat");
+        }
     }
 
     /// <summary>

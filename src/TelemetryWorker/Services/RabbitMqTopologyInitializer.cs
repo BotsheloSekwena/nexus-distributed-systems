@@ -31,7 +31,8 @@ public sealed class RabbitMqTopologyInitializer : IHostedService
         };
 
         await using var connection =
-            await factory.CreateConnectionAsync(cancellationToken);
+            await RabbitMqConnector.ConnectWithRetryAsync(
+                factory, _logger, "topology initialisation", cancellationToken);
 
         await using var channel =
             await connection.CreateChannelAsync(

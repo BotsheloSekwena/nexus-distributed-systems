@@ -146,6 +146,8 @@ Phase 9 failure testing recorded further open findings, including gateway `404` 
 
 **Details:** see the findings register in [Failure Testing](failure-testing/README.md#5-findings-register).
 
+Several of these were addressed in Phase 10; see [Advanced Distributed Architecture](architecture/advanced-architecture.md#7-phase-9-findings-addressed).
+
 ## 17. Auth Service Log Export
 
 The Auth Service exports traces and metrics through OpenTelemetry, but its logs are written with `console` and are not exported.
@@ -166,13 +168,11 @@ Several characteristics of the Telemetry Worker metrics affect how they are pres
 
 **Future improvement:** Initialise counters for known label sets at start-up, standardise labels, configure explicit histogram buckets for expected latencies, and use consistent service naming.
 
-## 19. Telemetry Worker Health Check
+## 19. Telemetry Worker Health Check — Resolved in Phase 10
 
-The Telemetry Worker has no Docker health check. Its state is visible through logs, RabbitMQ consumer counts and the dashboard, but not through `docker compose ps`.
+**Resolution (Phase 10):** the worker refreshes a heartbeat file every 10 seconds while connected to RabbitMQ, and a Docker health check reports it unhealthy when the heartbeat is more than 30 seconds old.
 
-Since Phase 9, a restart policy restarts the worker if its process exits. A worker that is running but not consuming would still not be detected.
-
-**Future improvement:** Add a health check reflecting broker connectivity and consumer state.
+**Remaining limitation:** Docker reports an unhealthy container but does not restart it. Restart policies act only when the process exits, so a running-but-stuck worker is detected but not recovered automatically.
 
 ## 20. Dashboard Provisioning on Docker Desktop
 
@@ -180,7 +180,20 @@ Grafana reloads provisioned dashboards from a bind-mounted directory. On Docker 
 
 **Impact:** Dashboard changes require `docker compose restart grafana` to take effect in this environment.
 
-## 21. Review Status
+## 21. Phase 10 Architecture Limitations
+
+Phase 10 introduced API replicas, health-aware load balancing and resilience mechanisms. The following limitations remain:
+
+- **Single instances of shared components.** Traefik, RabbitMQ, PostgreSQL and the Auth Service each run as one instance and remain single points of failure.
+- **Per-instance circuit breakers.** Each API replica holds its own breaker state, so each must observe failures before opening its circuit.
+- **Liveness through the gateway.** When all replicas are unready, `/api/health` also returns `503` through Traefik, although the processes are alive. Liveness must be probed directly against containers.
+- **`404` when no API container exists.** The route is defined by container labels, so it disappears if every API container is removed (F-9.1-1, partly resolved).
+- **Slower deliberate shutdown.** Draining adds about 10 seconds to stopping each API replica (about 15 s in total).
+- **Capped back-off delays recovery.** The worker may connect up to 30 seconds after RabbitMQ becomes ready.
+- **Readiness timeout overrun.** A database readiness check exceeded its 2-second timeout (3.5 s) because Npgsql did not cancel its connection attempt promptly.
+- **No validation cache.** A brief Auth outage still rejects all protected requests; caching validations was considered but not implemented, because it would delay token revocation.
+
+## 22. Review Status
 
 These limitations are documented for transparency and should be reviewed as the NEXUS architecture evolves.
 

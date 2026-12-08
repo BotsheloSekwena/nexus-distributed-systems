@@ -47,27 +47,29 @@ Tests used existing application flows and standard operator tooling (Docker, `ra
 
 | ID | Finding | Status | Target |
 |---|---|---|---|
-| F-9.1-1 | API unavailability returned as `404` rather than `503` | Open | Phase 10 |
+| F-9.1-1 | API unavailability returned as `404` rather than `503` | **Partly resolved** (`503` when unready) | Phase 10 |
 | F-9.1-2 | No active detection of API failure | Open | See F-9.5-4 |
-| F-9.1-3 | Requests can hang during the container stop transition | Open | Phase 10 |
+| F-9.1-3 | Requests can hang during the container stop transition | **Resolved** (draining; 0 failures) | Phase 10 |
 | F-9.2-1 | Auth Service crashed on database restart | **Resolved** | Phase 9 |
-| F-9.2-2 | `/health/database` returns `200` when unhealthy | Open | Phase 10 (readiness) |
+| F-9.2-2 | `/health/database` returns `200` when unhealthy | **Resolved** (`503`) | Phase 10 |
 | F-9.2-3 | Retry budget (about 30 s) limits outage tolerance; no dead-letter replay | Open | Future |
 | F-9.2-4 | Database availability not reflected in Monitoring Targets | Open | See F-9.5-4 |
 | F-9.2-5 | 15-second scrape interval limits detection of brief outages | Open | Documented |
 | F-9.2-6 | Delayed API reconnection after a long outage (stale pooled connection) | Observation | — |
 | F-9.3-1 | Auth Service is a single point of failure for protected requests | Open (trade-off) | Phase 10 |
-| F-9.3-2 | Every protected request waits the full timeout during an Auth outage | Open | Phase 10 (circuit breaker) |
-| F-9.3-3 | Auth unavailability returned as `404` | Open | Phase 10 |
+| F-9.3-2 | Every protected request waits the full timeout during an Auth outage | **Resolved** (circuit breaker) | Phase 10 |
+| F-9.3-3 | Auth unavailability returned as `404` | **Partly resolved** (`503` when unready) | Phase 10 |
 | F-9.4-1 | Ready-message panel combines backlog with dead letters | Open | Dashboard |
-| F-9.4-2 | Worker failure not detected actively | Partly addressed (restart policy) | See F-9.5-4 |
-| F-9.4-3 | RabbitMQ reported healthy before it is ready | Open | Phase 10 (readiness) |
+| F-9.4-2 | Worker failure not detected actively | **Resolved** (heartbeat health check; no alerting) | Phase 10 |
+| F-9.4-3 | RabbitMQ reported healthy before it is ready | **Resolved** (readiness health check) | Phase 10 |
 | F-9.4-4 | Telemetry rejected, not buffered, while the broker is down | Open (by design) | Phase 10 |
 | F-9.4-5 | Broker reconnection not visible in logs | Open | Logging |
-| F-9.5-1 | Worker crashes when the broker is not ready (masked by restart policy) | Open | Phase 10 |
-| F-9.5-2 | Start-up dependencies not enforced after a daemon restart | Open | Phase 10 |
+| F-9.5-1 | Worker crashes when the broker is not ready (masked by restart policy) | **Resolved** (connection back-off) | Phase 10 |
+| F-9.5-2 | Start-up dependencies not enforced after a daemon restart | **Resolved for the worker** | Phase 10 |
 | F-9.5-3 | Operator `kill`/`stop` not recovered automatically | By design | — |
 | F-9.5-4 | No active failure detection (alert rules) | Open | Future |
+
+Statuses were updated after Phase 10; see [Advanced Distributed Architecture](../architecture/advanced-architecture.md#7-phase-9-findings-addressed).
 
 ## 6. Key Results
 

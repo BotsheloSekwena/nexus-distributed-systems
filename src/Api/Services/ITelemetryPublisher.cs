@@ -13,4 +13,10 @@ public interface ITelemetryPublisher
     Task PublishAsync(
         TelemetryEvent telemetryEvent,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ensures a broker connection exists and reports whether the broker is reachable.
+    /// Used by the readiness check.
+    /// </summary>
+    Task<bool> CanReachBrokerAsync(CancellationToken cancellationToken = default);
 }

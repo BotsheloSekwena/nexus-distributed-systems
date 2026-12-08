@@ -4,6 +4,12 @@ using System.Security.Claims;
 using System.Text;
 using Api.Data;
 using Api.Configuration;
+using Api.Health;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Http.Resilience;
+using Polly;
+using Polly.CircuitBreaker;
 using Api.Services;
 using Contracts;
 using Api.Models;
@@ -70,7 +76,37 @@ builder.Services.AddDbContext<NexusDbContext>(options =>
 
 builder.Services.AddHttpClient("AuthTokenValidation", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(3);
+    // Time limits are enforced by the resilience pipeline below.
+    client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+})
+.AddResilienceHandler("auth-validation", pipeline =>
+{
+    // 1. Total budget for one validation, including the retry.
+    pipeline.AddTimeout(TimeSpan.FromSeconds(3.5));
+
+    // 2. One retry for transient failures. Safe: validation only reads state.
+    //    Jitter prevents replicas from retrying in lockstep.
+    pipeline.AddRetry(new HttpRetryStrategyOptions
+    {
+        MaxRetryAttempts = 1,
+        Delay = TimeSpan.FromMilliseconds(200),
+        BackoffType = DelayBackoffType.Exponential,
+        UseJitter = true
+    });
+
+    // 3. Circuit breaker: after repeated availability failures, stop calling
+    //    the Auth Service for a period and fail immediately. Counts connection
+    //    errors, timeouts and 5xx responses; a 401 is a valid answer, not a failure.
+    pipeline.AddCircuitBreaker(new HttpCircuitBreakerStrategyOptions
+    {
+        FailureRatio = 0.5,
+        MinimumThroughput = 5,
+        SamplingDuration = TimeSpan.FromSeconds(30),
+        BreakDuration = TimeSpan.FromSeconds(15)
+    });
+
+    // 4. Limit for each individual attempt.
+    pipeline.AddTimeout(TimeSpan.FromSeconds(1.5));
 });
 
 // Configure JWT authentication.
@@ -169,6 +205,14 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                         context.Fail("The token is no longer valid.");
                     }
                 }
+                catch (BrokenCircuitException)
+                {
+                    logger.LogWarning(
+                        "Auth validation circuit is open; failing fast without calling the Auth Service.");
+
+                    context.HttpContext.Items["AuthValidationUnavailable"] = true;
+                    context.Fail("Auth token validation is unavailable.");
+                }
                 catch (Exception ex)
                 {
                     logger.LogError(ex, "Auth token validation could not be completed.");
@@ -215,6 +259,25 @@ builder.Services
 
 builder.Services.AddSingleton<ITelemetryPublisher, RabbitMqTelemetryPublisher>();
 
+// Readiness checks. RabbitMQ is required to accept telemetry (Unhealthy -> 503).
+// The database is informational only (Degraded -> still 200), because the API
+// publishes telemetry without it and the Telemetry Worker persists it later.
+builder.Services.AddSingleton<ShutdownDrain>();
+
+builder.Services.AddHealthChecks()
+    .AddCheck<DrainingCheck>(
+        "draining",
+        failureStatus: HealthStatus.Unhealthy,
+        tags: ["ready"])
+    .AddCheck<RabbitMqReadinessCheck>(
+        "rabbitmq",
+        failureStatus: HealthStatus.Unhealthy,
+        tags: ["ready"])
+    .AddCheck<DatabaseReadinessCheck>(
+        "database",
+        failureStatus: HealthStatus.Degraded,
+        tags: ["ready"]);
+
 var app = builder.Build();
 
 // Configure development API documentation.
@@ -224,6 +287,32 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+
+// Identify which API instance handled each response, so load balancing
+// across replicas can be observed and measured.
+var instanceName = Environment.MachineName;
+
+// Graceful shutdown: on SIGTERM, fail readiness while still serving, and wait
+// for the load balancer to stop routing here before Kestrel stops listening.
+// ApplicationStopping callbacks run before the server stops accepting requests.
+var shutdownDrain = app.Services.GetRequiredService<ShutdownDrain>();
+
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    shutdownDrain.Begin();
+
+    app.Logger.LogInformation(
+        "Draining: readiness now failing; waiting {DelaySeconds} s before shutdown",
+        ShutdownDrain.Delay.TotalSeconds);
+
+    Thread.Sleep(ShutdownDrain.Delay);
+});
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Nexus-Instance"] = instanceName;
+    await next();
+});
 
 // Configure authentication and authorization middleware.
 app.UseAuthentication();
@@ -235,10 +324,31 @@ app.MapGet("/health", () =>
     return Results.Ok(new
     {
         status = "healthy",
-        service = "nexus-api"
+        service = "nexus-api",
+        instance = instanceName
     });
 })
 .WithName("HealthCheck");
+
+// Readiness: can this instance handle traffic right now?
+// Healthy and Degraded return 200; Unhealthy returns 503.
+app.MapHealthChecks("/ready", new HealthCheckOptions
+{
+    Predicate = registration => registration.Tags.Contains("ready"),
+    ResponseWriter = (context, report) => context.Response.WriteAsJsonAsync(new
+    {
+        status = report.Status.ToString().ToLowerInvariant(),
+        instance = instanceName,
+        checks = report.Entries.ToDictionary(
+            entry => entry.Key,
+            entry => new
+            {
+                status = entry.Value.Status.ToString().ToLowerInvariant(),
+                description = entry.Value.Description,
+                durationMs = Math.Round(entry.Value.Duration.TotalMilliseconds)
+            })
+    })
+});
 
 // Public database health check.
 app.MapGet("/health/database", async (NexusDbContext db) =>
@@ -249,13 +359,17 @@ app.MapGet("/health/database", async (NexusDbContext db) =>
     {
         var canConnect = await db.Database.CanConnectAsync();
 
-        return Results.Ok(new
+        // 503 when unhealthy, so status-code-based monitors detect the failure.
+        return Results.Json(new
         {
             status = canConnect ? "healthy" : "unhealthy",
             database = connection.Database,
             dataSource = connection.DataSource,
             canConnect
-        });
+        },
+        statusCode: canConnect
+            ? StatusCodes.Status200OK
+            : StatusCodes.Status503ServiceUnavailable);
     }
     catch (Exception ex)
     {

@@ -123,6 +123,37 @@ public sealed class RabbitMqTelemetryPublisher : ITelemetryPublisher, IAsyncDisp
     /// <summary>
     /// Establishes the broker connection and declares the telemetry exchange.
     /// </summary>
+    public async Task<bool> CanReachBrokerAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+
+        try
+        {
+            await EnsureConnectedAsync(cancellationToken);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Readiness check could not reach RabbitMQ");
+
+            return false;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     private async Task EnsureConnectedAsync(
         CancellationToken cancellationToken)
     {

@@ -23,8 +23,11 @@
     build:
       context: .
       dockerfile: src/Api/Dockerfile
-    container_name: nexus-api
     restart: unless-stopped
+    deploy:
+      replicas: 3
+    # Allows the 10-second readiness drain plus normal shutdown (default is 10 s).
+    stop_grace_period: 20s
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__NexusDatabase: Host=postgres;Port=5432;Database=nexus;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};GSS Encryption Mode=Disable
@@ -53,6 +56,10 @@
       - "traefik.http.middlewares.nexus-api-strip.stripprefix.prefixes=/api"
       - "traefik.http.routers.nexus-api.middlewares=nexus-api-strip"
       - "traefik.http.services.nexus-api.loadbalancer.server.port=8080"
+      # Traefik checks readiness itself and stops routing to instances that fail.
+      - "traefik.http.services.nexus-api.loadbalancer.healthcheck.path=/ready"
+      - "traefik.http.services.nexus-api.loadbalancer.healthcheck.interval=6s"
+      - "traefik.http.services.nexus-api.loadbalancer.healthcheck.timeout=5s"
 
   auth:
     build:
@@ -81,7 +88,7 @@
       - nexus-db-network
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.nexus-auth-health.rule=Path(`/auth/health`) || Path(`/auth/health/database`)"
+      - "traefik.http.routers.nexus-auth-health.rule=Path(`/auth/health`) || Path(`/auth/health/database`) || Path(`/auth/ready`)"
       - "traefik.http.routers.nexus-auth-health.entrypoints=web"
       - "traefik.http.routers.nexus-auth-health.priority=200"
       - "traefik.http.middlewares.nexus-auth-health-strip.stripprefix.prefixes=/auth"
@@ -90,6 +97,10 @@
       - "traefik.http.routers.nexus-auth.entrypoints=web"
       - "traefik.http.routers.nexus-auth.priority=100"
       - "traefik.http.services.nexus-auth.loadbalancer.server.port=3000"
+      # Traefik checks readiness itself and stops routing to instances that fail.
+      - "traefik.http.services.nexus-auth.loadbalancer.healthcheck.path=/ready"
+      - "traefik.http.services.nexus-auth.loadbalancer.healthcheck.interval=6s"
+      - "traefik.http.services.nexus-auth.loadbalancer.healthcheck.timeout=5s"
 
   rabbitmq:
     image: rabbitmq:4-management
@@ -103,9 +114,11 @@
       - nexus-rabbitmq-data:/var/lib/rabbitmq
       - ./infrastructure/observability/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Readiness, not just liveness: the broker application must be running
+      # and its listeners must accept connections (Phase 9 finding F-9.4-3).
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity"]
       interval: 10s
-      timeout: 5s
+      timeout: 15s
       retries: 10
       start_period: 20s
     networks:
@@ -117,6 +130,14 @@
       dockerfile: src/TelemetryWorker/Dockerfile
     container_name: nexus-telemetry-worker
     restart: unless-stopped
+    healthcheck:
+      # Healthy only while the worker refreshes its heartbeat, which it does
+      # only while connected to RabbitMQ with an open consumer channel.
+      test: ["CMD-SHELL", "test -f /tmp/worker-heartbeat && [ $$(( $$(date +%s) - $$(stat -c %Y /tmp/worker-heartbeat) )) -lt 30 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     environment:
       DOTNET_ENVIRONMENT: Development
       ConnectionStrings__NexusDatabase: Host=postgres;Port=5432;Database=nexus;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};GSS Encryption Mode=Disable

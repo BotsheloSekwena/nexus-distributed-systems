@@ -58,9 +58,36 @@ app.get("/health/database", async (req, res) => {
     } catch (error) {
         console.error("Database health check failed:", error.message);
 
-        res.status(500).json({
+        // 503: the service is temporarily unable to serve, not broken.
+        res.status(503).json({
             status: "unhealthy",
             database: "unavailable"
+        });
+    }
+});
+
+// Readiness check. Login and token validation both require the database,
+// so the service is ready only when the database is reachable.
+app.get("/ready", async (req, res) => {
+    const started = Date.now();
+
+    try {
+        await db.query("SELECT 1");
+
+        res.status(200).json({
+            status: "ready",
+            service: "nexus-auth",
+            checks: {
+                database: { status: "healthy", durationMs: Date.now() - started }
+            }
+        });
+    } catch (error) {
+        res.status(503).json({
+            status: "unready",
+            service: "nexus-auth",
+            checks: {
+                database: { status: "unhealthy", durationMs: Date.now() - started }
+            }
         });
     }
 });
