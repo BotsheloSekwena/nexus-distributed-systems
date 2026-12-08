@@ -51,7 +51,8 @@
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.nexus-api.rule=PathPrefix(`/api`)"
-      - "traefik.http.routers.nexus-api.entrypoints=web"
+      - "traefik.http.routers.nexus-api.entrypoints=websecure"
+      - "traefik.http.routers.nexus-api.tls=true"
       - "traefik.http.routers.nexus-api.priority=100"
       - "traefik.http.middlewares.nexus-api-strip.stripprefix.prefixes=/api"
       - "traefik.http.routers.nexus-api.middlewares=nexus-api-strip"
@@ -89,12 +90,14 @@
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.nexus-auth-health.rule=Path(`/auth/health`) || Path(`/auth/health/database`) || Path(`/auth/ready`)"
-      - "traefik.http.routers.nexus-auth-health.entrypoints=web"
+      - "traefik.http.routers.nexus-auth-health.entrypoints=websecure"
+      - "traefik.http.routers.nexus-auth-health.tls=true"
       - "traefik.http.routers.nexus-auth-health.priority=200"
       - "traefik.http.middlewares.nexus-auth-health-strip.stripprefix.prefixes=/auth"
       - "traefik.http.routers.nexus-auth-health.middlewares=nexus-auth-health-strip"
       - "traefik.http.routers.nexus-auth.rule=PathPrefix(`/auth`)"
-      - "traefik.http.routers.nexus-auth.entrypoints=web"
+      - "traefik.http.routers.nexus-auth.entrypoints=websecure"
+      - "traefik.http.routers.nexus-auth.tls=true"
       - "traefik.http.routers.nexus-auth.priority=100"
       - "traefik.http.services.nexus-auth.loadbalancer.server.port=3000"
       # Traefik checks readiness itself and stops routing to instances that fail.
@@ -169,13 +172,25 @@
       - "--providers.docker.exposedbydefault=false"
       - "--providers.docker.network=nexus-app-network"
       - "--entrypoints.web.address=:80"
+      # HTTP is redirected to HTTPS. The target is the host-published port
+      # (8443), because Traefik listens on 443 inside the container.
+      - "--entrypoints.web.http.redirections.entrypoint.to=:8443"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.web.http.redirections.entrypoint.permanent=true"
+      - "--entrypoints.websecure.address=:443"
+      # TLS certificates and options (TLS termination at the gateway).
+      - "--providers.file.filename=/etc/traefik/dynamic/tls.yml"
+      - "--providers.file.watch=true"
       - "--entrypoints.metrics.address=:8082"
       - "--metrics.prometheus=true"
       - "--metrics.prometheus.entrypoint=metrics"
     ports:
       - "8080:80"
+      - "8443:443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./infrastructure/traefik/dynamic:/etc/traefik/dynamic:ro
+      - ./infrastructure/traefik/certs:/etc/traefik/certs:ro
     networks:
       - nexus-app-network
       - nexus-observability-network
@@ -261,7 +276,7 @@
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
-      GF_SERVER_ROOT_URL: http://localhost:8080/grafana/
+      GF_SERVER_ROOT_URL: https://localhost:8443/grafana/
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
     volumes:
       - grafana-data:/var/lib/grafana
@@ -278,7 +293,8 @@
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.nexus-grafana.rule=PathPrefix(`/grafana`)"
-      - "traefik.http.routers.nexus-grafana.entrypoints=web"
+      - "traefik.http.routers.nexus-grafana.entrypoints=websecure"
+      - "traefik.http.routers.nexus-grafana.tls=true"
       - "traefik.http.routers.nexus-grafana.priority=150"
       - "traefik.http.services.nexus-grafana.loadbalancer.server.port=3000"
 

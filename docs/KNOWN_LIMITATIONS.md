@@ -64,9 +64,13 @@ DataProtection keys are currently stored inside the API container and are not pe
 
 The current environment is a development and learning deployment.
 
+Local HTTPS was introduced in milestone 5.4 (see `docs/security/https-tls.md`): Traefik terminates TLS on `https://localhost:8443` with a locally trusted mkcert certificate, enforces TLS 1.2 as the minimum, and redirects HTTP on port 8080 to HTTPS.
+
 Before production deployment, additional work is required around:
 
-- HTTPS and certificate management
+- Certificates from a publicly or organisationally trusted CA, with automatic renewal (the mkcert CA is trusted only on the development machine)
+- HSTS on the production hostname (not enabled on `localhost`, where it would affect every local development server)
+- Encryption between the gateway and internal services (TLS currently terminates at Traefik; internal traffic is plain HTTP on the Docker networks)
 - Secrets rotation
 - Alerting, on-call notification and long-term telemetry storage
 - Backup and recovery procedures

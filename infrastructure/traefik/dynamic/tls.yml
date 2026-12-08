@@ -1,0 +1,13 @@
+# Traefik dynamic configuration: TLS termination for the websecure entry point.
+# Certificates are generated locally (see ../certs/README.md) and never committed.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/certs/localhost.pem
+        keyFile: /etc/traefik/certs/localhost-key.pem
+
+  options:
+    default:
+      # Reject TLS 1.0 and 1.1, which are deprecated (RFC 8996).
+      minVersion: VersionTLS12
