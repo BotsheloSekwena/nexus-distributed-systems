@@ -1,204 +1,164 @@
-# NEXUS — Known Limitations
+# HTTPS and TLS — Milestone 5.4
 
-This document records known architectural and operational limitations identified during the implementation of the NEXUS Distributed Systems Laboratory.
+**Project:** NEXUS Distributed Systems Laboratory  
+**Milestone:** 5.4 — HTTPS/TLS (carried over from Phase 5, completed before Phase 11)  
+**Date:** 2026-12-09  
+**Status:** Implemented and verified at runtime
 
-These limitations are documented transparently to distinguish implemented functionality from areas requiring further development before production deployment.
+---
 
-## 1. Authentication Availability
+## 1. Purpose
 
-The API contacts the Auth Service for every protected request.
+Before this milestone, every request to NEXUS travelled over plain HTTP. Credentials sent to `/auth/login`, the JWTs returned by Auth, and Grafana's session cookie could all be read by anything able to observe the traffic.
 
-**Impact:** If Auth is unavailable, protected requests fail with HTTP 503.
+This milestone introduces HTTPS at the gateway, so traffic between a client and NEXUS is encrypted and the client can verify it is talking to the real server.
 
-**Future improvement:** Introduce a carefully designed validation cache or highly available Auth deployment without weakening token revocation.
+## 2. Design: TLS Termination at Traefik
 
-## 2. Token Revocation Granularity
+```
+Browser / curl                 Traefik (gateway)                 Internal services
+──────────────    HTTPS       ─────────────────    plain HTTP   ─────────────────────
+https://localhost:8443  ───▶  websecure :443   ───────────────▶  api-1/2/3, auth, grafana
+                              (decrypts here)    (Docker networks)
 
-Token versioning invalidates all previously issued tokens belonging to a user when their role, activation status, or password changes.
+http://localhost:8080   ───▶  web :80
+                              301 → https://localhost:8443/...
+```
 
-**Impact:** Individual sessions cannot currently be revoked independently.
+**TLS termination** means the encrypted connection ends at the gateway. Traefik holds the certificate and private key, decrypts each request, routes it, and forwards it to the service over plain HTTP inside the Docker networks.
 
-**Future improvement:** Introduce session identifiers and individual token/session revocation.
+This design was chosen because:
 
-## 3. Internal API Key Management
+- **One place holds the certificate.** The API replicas, Auth and Grafana need no certificate handling, and adding a replica needs no TLS change.
+- **Routing still works.** Traefik must read the path (`/api`, `/auth`, `/grafana`) to route, which requires the decrypted request.
+- **Internal traffic is already isolated.** Services are only reachable on the private Docker networks (see `docs/networking/network-segmentation.md`), so the untrusted segment is the one between the client and the gateway.
 
-The API and Auth Service share an internal validation key.
+The trade-off is that traffic between Traefik and the services is not encrypted (see §8).
 
-**Impact:** Rotation currently requires coordinated configuration updates and service recreation.
+## 3. Entry Points and Ports
 
-**Future improvement:** Introduce a dedicated secrets-management solution and documented rotation procedure.
+| Entry point | Container port | Host port | Behaviour |
+|---|---|---|---|
+| `web` | 80 | 8080 | Redirects every request to HTTPS (`301`) |
+| `websecure` | 443 | 8443 | Terminates TLS and routes to services |
 
-## 4. Rate Limiting
+The routers `nexus-api`, `nexus-auth`, `nexus-auth-health` and `nexus-grafana` are attached to `websecure` only, with `tls=true`. No service can be reached over plain HTTP; the `web` entry point only redirects.
 
-The Auth login rate limiter uses in-memory storage.
+Grafana's `GF_SERVER_ROOT_URL` was changed to `https://localhost:8443/grafana/`, so the links and redirects it generates use HTTPS.
 
-**Impact:** Rate-limit state is not shared between multiple Auth replicas and is lost when the process restarts.
+## 4. HTTP → HTTPS Redirection
 
-**Future improvement:** Use shared storage for distributed rate limiting.
+Configured on the `web` entry point in `docker-compose.yml`:
 
-## 5. Reverse Proxy Trust
+```yaml
+- "--entrypoints.web.http.redirections.entrypoint.to=:8443"
+- "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+- "--entrypoints.web.http.redirections.entrypoint.permanent=true"
+```
 
-The Auth Service trusts one reverse-proxy hop.
+- `permanent=true` returns **301 Moved Permanently**, which tells clients the HTTPS address is the correct one.
+- `to=:8443` is used instead of `to=websecure` because the container listens on 443 but the host publishes 8443. Redirecting to the entry point name would send the browser to `https://localhost/` (port 443), where nothing is listening.
 
-**Impact:** Changes to the proxy topology may require updating the trusted proxy configuration.
+Existing commands and documentation that use `http://localhost:8080` continue to work for `GET` requests through the redirect. However, a client may resend a redirected `POST` as a `GET` without its body, so requests with a body (for example `/auth/login` and `/api/telemetry`) should use `https://localhost:8443` directly.
 
-**Future improvement:** Explicitly configure and verify trusted proxy addresses and deployment topology.
+## 5. Certificates
 
-## 6. Docker Socket Permissions
+### 5.1 Why mkcert
 
-Traefik accesses the Docker socket through a read-only volume mount.
+A self-signed certificate would encrypt traffic, but no browser or client trusts it, so every request would show a warning or need verification disabled. Disabling verification hides exactly the attacks TLS exists to prevent.
 
-**Impact:** A read-only mount does not guarantee that Docker API operations are read-only.
+[mkcert](https://github.com/FiloSottile/mkcert) creates a **local certificate authority (CA)** and installs it in the operating system's trust store. Certificates issued by that CA are then trusted by Windows, Chrome, Edge and .NET on this machine, with full verification left on.
 
-**Future improvement:** Consider a restricted Docker socket proxy or another provider configuration that limits Docker API access.
+### 5.2 Generation
 
-## 7. ASP.NET Core DataProtection
+The steps are in `infrastructure/traefik/certs/README.md`. In summary:
 
-DataProtection keys are currently stored inside the API container and are not persisted or encrypted through a configured XML encryptor.
+```powershell
+winget install FiloSottile.mkcert
+mkcert -install
+mkcert -cert-file infrastructure/traefik/certs/localhost.pem `
+       -key-file  infrastructure/traefik/certs/localhost-key.pem `
+       localhost 127.0.0.1 ::1
+```
 
-**Impact:** Container recreation may affect protected data that depends on those keys.
+| Property | Value |
+|---|---|
+| Issuer | `mkcert development CA` |
+| Names (Subject Alternative Names) | `localhost`, `127.0.0.1`, `::1` |
+| Valid from | 9 December 2026 |
+| Expires | 9 March 2029 |
 
-**Future improvement:** Persist DataProtection keys in a protected shared location and configure appropriate encryption at rest.
+The certificate viewer shows the Common Name as `<Not Part Of Certificate>`. This is expected: modern clients match the hostname against the Subject Alternative Names and ignore the Common Name.
 
-## 8. Production Deployment Hardening
+### 5.3 Keeping the key out of Git
 
-The current environment is a development and learning deployment.
+`localhost.pem` and `localhost-key.pem` are ignored by the existing `*.pem` rule in `.gitignore`. Each developer generates their own certificate, and the mkcert root CA key (stored in mkcert's own folder, outside the repository) never leaves their machine. Only `README.md` is committed in `infrastructure/traefik/certs/`.
 
-Local HTTPS was introduced in milestone 5.4 (see `docs/security/https-tls.md`): Traefik terminates TLS on `https://localhost:8443` with a locally trusted mkcert certificate, enforces TLS 1.2 as the minimum, and redirects HTTP on port 8080 to HTTPS.
+## 6. Traefik TLS Configuration
 
-Before production deployment, additional work is required around:
+`infrastructure/traefik/dynamic/tls.yml` is loaded by Traefik's file provider:
 
-- Certificates from a publicly or organisationally trusted CA, with automatic renewal (the mkcert CA is trusted only on the development machine)
-- HSTS on the production hostname (not enabled on `localhost`, where it would affect every local development server)
-- Encryption between the gateway and internal services (TLS currently terminates at Traefik; internal traffic is plain HTTP on the Docker networks)
-- Secrets rotation
-- Alerting, on-call notification and long-term telemetry storage
-- Backup and recovery procedures
-- Database access permissions
-- Distributed rate limiting
-- High availability and service recovery
-
-## 9. Transactional Message Publishing
-
-The API publishes telemetry events directly to RabbitMQ without using a transactional outbox.
-
-**Impact:** A successful database operation and successful message publication cannot currently be guaranteed as one atomic transaction. If future functionality requires both operations, a failure between them could create inconsistent application state.
-
-**Future improvement:** Introduce a transactional outbox pattern if telemetry publishing becomes dependent on database transactions or requires stronger delivery guarantees.
-
-## 10. Dead-Letter Message Management
-
-Failed telemetry messages are transferred to the RabbitMQ dead-letter queue after exhausting their retry attempts.
-
-**Impact:** The current implementation does not include a dedicated administrative interface or automated workflow for inspecting, correcting and replaying dead-letter messages.
-
-**Future improvement:** Introduce dead-letter monitoring, message inspection and controlled replay procedures.
-
-## 11. At-Least-Once Message Processing
-
-The Telemetry Worker acknowledges messages after successful persistence and uses EventId-based duplicate protection.
-
-**Impact:** Message delivery may occur more than once, particularly when a consumer or connection fails around acknowledgement processing. The current design protects database insertion against duplicate event identifiers, but does not guarantee exactly-once processing across every possible external side effect.
-
-**Future improvement:** Extend idempotency controls to any future external processing operations and document delivery guarantees throughout the messaging pipeline.
-
-## 12. Event Schema Evolution
-
-The shared telemetry contract currently uses schema version 1.
-
-**Impact:** A formal compatibility and migration strategy has not yet been implemented for future event contract changes.
-
-**Future improvement:** Introduce explicit schema compatibility rules, version migration handling and automated contract tests before introducing breaking event changes.
-
-## 13. Messaging Integration Test Automation
-
-Phase 7 messaging functionality was verified through manual integration testing using PowerShell, Docker commands, worker logs and PostgreSQL queries.
-
-**Impact:** These tests demonstrate successful runtime behaviour, but the complete messaging pipeline does not yet have an automated integration test suite covering publishing, consumption, retries, duplicate delivery and dead-letter handling.
-
-**Future improvement:** Introduce automated integration tests using isolated RabbitMQ and PostgreSQL test environments.
-
-## 14. Observability and Messaging Monitoring
-
-Phase 8 introduced centralised metrics (Prometheus), distributed tracing (Tempo), log aggregation (Loki) and a provisioned Grafana dashboard. These were verified at runtime.
-
-**Remaining gaps:**
-
-- No alerting rules or notification channels are configured. Failures are visible on the dashboard but are not actively reported.
-- Grafana data sources are not configured for direct navigation between a trace and its related logs.
-- Observability data is stored on local Docker volumes with fixed retention (Prometheus 15 days; Loki and Tempo 168 hours) and no backup.
-
-**Future improvement:** Add Prometheus or Grafana alert rules for dead-lettering, consumer absence and scrape failures. Configure trace-to-logs correlation. Define a storage and retention strategy appropriate to the deployment.
-
-## 15. Retry Configuration and Recovery
-
-The current messaging implementation uses a configurable retry delay and maximum retry count.
-
-**Impact:** Retry handling follows a fixed-delay strategy rather than an adaptive backoff strategy. Dead-letter recovery also requires manual intervention.
-
-**Future improvement:** Consider exponential backoff, operational alerting and controlled automated recovery procedures where appropriate.
-
-## 16. Auth Service Database Resilience — Resolved in Phase 9
-
-Identified during Phase 8: the Auth Service used a single long-lived `pg.Client` with no `error` handler, and no service defined a restart policy. When PostgreSQL restarted, the Auth Service terminated on an unhandled `57P01` error and remained stopped.
-
-**Resolution (Phase 9):** the client was replaced with a `pg.Pool` with error handling and a 2-second connection timeout, and `restart: unless-stopped` was added to all services. Verified in [failure experiment 9.2](failure-testing/02-database-failure.md) (26-second and 74-second outages) and [9.5](failure-testing/05-recovery.md).
-
-## 16a. Failure-Handling Gaps Identified in Phase 9
-
-Phase 9 failure testing recorded further open findings, including gateway `404` responses for unavailable services, a database health check that returns `200` when unhealthy, a RabbitMQ health check that reports healthy before the broker is ready, a worker that crashes rather than retries when the broker is unavailable at start-up, and the absence of alert rules.
-
-**Details:** see the findings register in [Failure Testing](failure-testing/README.md#5-findings-register).
-
-Several of these were addressed in Phase 10; see [Advanced Distributed Architecture](architecture/advanced-architecture.md#7-phase-9-findings-addressed).
-
-## 17. Auth Service Log Export
-
-The Auth Service exports traces and metrics through OpenTelemetry, but its logs are written with `console` and are not exported.
-
-**Impact:** Auth Service logs are available only through `docker compose logs` and are absent from Loki.
-
-**Future improvement:** Adopt a structured logging library with an OpenTelemetry log bridge (for example Pino or Winston) and configure an OTLP log exporter.
-
-## 18. Custom Metric Presentation
-
-Several characteristics of the Telemetry Worker metrics affect how they are presented:
-
-- Counters are created only on their first measurement, already holding the value 1. Prometheus' `increase()` cannot observe this first increment, so the "Telemetry Messages Processed" panel undercounts by one after each worker restart.
-- Failure-handling panels show totals since the worker started, which reset when the worker restarts.
-- Labels are inconsistent: `processed`, `failed` and `duplicates` use `category`, `retried` uses `routing_key`, and `dead_lettered` has no label.
-- The processing-duration histogram uses the SDK's default bucket boundaries (for example 100 ms to 250 ms), so the p95 is an interpolated estimate and is noisy at low volume.
-- The Auth Service sets `service.namespace`, so its metrics appear as `exported_job="nexus/nexus-auth"`, while the .NET services have no namespace prefix.
-
-**Future improvement:** Initialise counters for known label sets at start-up, standardise labels, configure explicit histogram buckets for expected latencies, and use consistent service naming.
-
-## 19. Telemetry Worker Health Check — Resolved in Phase 10
-
-**Resolution (Phase 10):** the worker refreshes a heartbeat file every 10 seconds while connected to RabbitMQ, and a Docker health check reports it unhealthy when the heartbeat is more than 30 seconds old.
-
-**Remaining limitation:** Docker reports an unhealthy container but does not restart it. Restart policies act only when the process exits, so a running-but-stuck worker is detected but not recovered automatically.
-
-## 20. Dashboard Provisioning on Docker Desktop
-
-Grafana reloads provisioned dashboards from a bind-mounted directory. On Docker Desktop for Windows, changes made from the host were not picked up automatically during Phase 8.
-
-**Impact:** Dashboard changes require `docker compose restart grafana` to take effect in this environment.
-
-## 21. Phase 10 Architecture Limitations
-
-Phase 10 introduced API replicas, health-aware load balancing and resilience mechanisms. The following limitations remain:
-
-- **Single instances of shared components.** Traefik, RabbitMQ, PostgreSQL and the Auth Service each run as one instance and remain single points of failure.
-- **Per-instance circuit breakers.** Each API replica holds its own breaker state, so each must observe failures before opening its circuit.
-- **Liveness through the gateway.** When all replicas are unready, `/api/health` also returns `503` through Traefik, although the processes are alive. Liveness must be probed directly against containers.
-- **`404` when no API container exists.** The route is defined by container labels, so it disappears if every API container is removed (F-9.1-1, partly resolved).
-- **Slower deliberate shutdown.** Draining adds about 10 seconds to stopping each API replica (about 15 s in total).
-- **Capped back-off delays recovery.** The worker may connect up to 30 seconds after RabbitMQ becomes ready.
-- **Readiness timeout overrun.** A database readiness check exceeded its 2-second timeout (3.5 s) because Npgsql did not cancel its connection attempt promptly.
-- **No validation cache.** A brief Auth outage still rejects all protected requests; caching validations was considered but not implemented, because it would delay token revocation.
-
-## 22. Review Status
-
-These limitations are documented for transparency and should be reviewed as the NEXUS architecture evolves.
-
-They do not invalidate the functionality demonstrated during the completed implementation phases. However, they identify areas requiring additional engineering before the platform could be considered production-ready.
+```yaml
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/certs/localhost.pem
+        keyFile: /etc/traefik/certs/localhost-key.pem
+  options:
+    default:
+      minVersion: VersionTLS12
+```
+
+- **Default certificate:** served for every HTTPS request, so routers only need `tls=true`.
+- **`minVersion: VersionTLS12`:** TLS 1.0 and 1.1 are deprecated (RFC 8996) and are refused. TLS 1.2 and 1.3 are accepted.
+- Both the `dynamic` and `certs` folders are mounted **read-only** into the Traefik container.
+- `--providers.file.watch=true` lets Traefik reload the certificate without a restart when it is renewed.
+
+## 7. Verification
+
+Screenshots are stored in [`docs/evidence/phase-05-api-gateway-https/`](../evidence/phase-05-api-gateway-https/).
+
+| # | Test | Command / action | Result | Evidence |
+|---|---|---|---|---|
+| 1 | Certificate generated | `mkcert -install`, then `mkcert … localhost 127.0.0.1 ::1` | Local CA installed in the system trust store; certificate created | P5-4-01 |
+| 2 | Key not tracked by Git | `git status`, `git check-ignore -v` | Only `README.md` and `tls.yml` shown; key ignored by `.gitignore:64:*.pem` | P5-4-01b |
+| 3 | Stack redeployed | `docker compose up -d` | Traefik, Grafana, Auth and the three API replicas recreated | P5-4-01b |
+| 4 | HTTPS works with verification on | `curl.exe --ssl-no-revoke https://localhost:8443/api/health` | `{"status":"healthy",...}` **200** | P5-4-02a |
+| 5 | Certificate is from the local CA | Certificate issuer check | `mkcert development CA` | P5-4-02a |
+| 6 | HTTP redirects to HTTPS | `curl.exe -I http://localhost:8080/api/health` | **301** → `https://localhost:8443/api/health`; following it returns **200** | P5-4-02a |
+| 7 | TLS 1.1 refused | `curl.exe` limited to TLS 1.1 (`--tls-max 1.1`) | `tlsv1 alert protocol version` (refused by Traefik) | P5-4-02b |
+| 8 | TLS 1.2 accepted | `curl.exe` limited to TLS 1.2 | **200** | P5-4-02b |
+| 9 | TLS 1.3 accepted | `curl.exe` requiring TLS 1.3 | **200** | P5-4-02b |
+| 10 | Browser trusts the certificate | Chrome → `https://localhost:8443/grafana/login` | No warning; "Connection is secure", "Certificate is valid" | P5-4-03 |
+| 11 | Certificate details in browser | Chrome certificate viewer | Issued by `mkcert development CA`; valid 9 Dec 2026 – 9 Mar 2029 | P5-4-03 |
+
+Chrome shows a "tune" (sliders) icon rather than a padlock for secure connections; the connection details are under that icon.
+
+### 7.1 Note on `--ssl-no-revoke`
+
+Windows `curl.exe` uses Schannel, which checks whether a certificate has been revoked. mkcert certificates have no revocation endpoint, so the check fails with `CRYPT_E_NO_REVOCATION_CHECK` and curl reports status `000`. `--ssl-no-revoke` skips only the revocation lookup; the chain, hostname and expiry are still verified. Chrome, Edge and .NET do not have this problem with the same certificate, which confirms the certificate itself is trusted.
+
+The HTTPS checks in tests 4–6 did not use `--insecure` / `-k`, which would disable verification entirely.
+
+## 8. Limitations
+
+| Limitation | Impact | Planned resolution |
+|---|---|---|
+| Traffic between Traefik and services is plain HTTP | Anything able to read the Docker networks can read requests, including JWTs | Acceptable while all services share one host; mutual TLS or a service mesh would be needed across hosts |
+| The certificate is trusted only on this machine | Other devices would show a certificate warning | Phase 11 uses a certificate for the VM (Let's Encrypt or an internal CA) |
+| Redirect target `:8443` is specific to local ports | Would be wrong if HTTPS were published on another port | Phase 11 publishes HTTPS on 443 and redirects with `to=websecure` |
+| HSTS not enabled | A first visit over HTTP could be intercepted before the redirect | Deliberately skipped: HSTS applies to the whole host, so on `localhost` it would force HTTPS on every other local development server. Enable on the VM's real hostname |
+| Windows `curl.exe` needs `--ssl-no-revoke` | Extra flag in test commands | Not needed with a public CA that publishes revocation information |
+| Certificate expires 9 March 2029 | HTTPS fails after expiry | Re-run the `mkcert` command; Traefik reloads automatically |
+| Internal services (Prometheus, RabbitMQ management, Tempo, Loki) are not behind HTTPS | Not exposed through the gateway, so no change in exposure | Unchanged; only gateway-routed services are in scope |
+
+## 9. Files Changed
+
+| File | Change |
+|---|---|
+| `docker-compose.yml` | `websecure` entry point, HTTP → HTTPS redirect, file provider, ports `8080`/`8443`, certificate and dynamic-config mounts, `tls=true` on routers, Grafana root URL |
+| `infrastructure/traefik/dynamic/tls.yml` | New: default certificate and TLS 1.2 minimum |
+| `infrastructure/traefik/certs/README.md` | New: certificate generation steps |
+| `docs/security/https-tls.md` | New: this document |
+| `docs/KNOWN_LIMITATIONS.md` | §8 updated for local HTTPS |

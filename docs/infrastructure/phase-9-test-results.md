@@ -45,4 +45,4 @@ Twenty-one findings were recorded in the [findings register](../failure-testing/
 
 ## 5. Evidence
 
-Screenshots `P9-01` to `P9-35` are referenced from each experiment document and stored in `docs/failure-testing/evidence/`.
+Screenshots `P9-01` to `P9-35` are referenced from each experiment document and stored in `docs/evidence/phase-09-failure-engineering/`.

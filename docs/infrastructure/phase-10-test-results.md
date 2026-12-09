@@ -172,15 +172,19 @@ Samples were sparse (4 in 64 s), because each `rabbitmqctl` call takes several s
 
 ## 7. Evidence
 
+Stored in [`docs/evidence/phase-10-advanced-architecture/`](../evidence/phase-10-advanced-architecture/).
+
 | Evidence | Shows |
 |---|---|
-| P10-01 – P10-03 | Replica build, deployment, memory and distribution |
+| P10-01 – P10-03 | Replica build, three API instances and memory, responses from each instance |
 | P10-04 – P10-06 | API readiness: build, broker down, database down |
-| P10-06b – P10-08 | RabbitMQ readiness check: applied, healthy versus ready, worker start-up |
+| P10-07 – P10-08 | RabbitMQ readiness check: healthy versus ready, worker start-up without crashing |
 | P10-09 – P10-11 | Auth: start-up `502` window, readiness, database down |
-| P10-12 – P10-13 | Worker health check: healthy, unhealthy and recovery |
-| P10-14 – P10-19 | Load balancing: distribution, frozen replica before and after, health checks active, stopped replica, all unready |
+| P10-12 – P10-14 | Worker health check: applied, unhealthy and recovery, heartbeat check |
+| P10-15 – P10-20 | Load balancing: distribution, paused replica without and with health checks, health checks active, stopped replica, all replicas unready |
 | P10-21 | Graceful shutdown: zero failures |
 | P10-22 – P10-24 | Circuit breaker: build, open, recovery |
 | P10-25 – P10-27 | Worker connection back-off: build, retries, recovery |
 | P10-28 – P10-29 | Backpressure: backlog and drain |
+
+Where one step needed several screenshots, they share a number with a `-01`, `-02` suffix.
