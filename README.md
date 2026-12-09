@@ -578,6 +578,7 @@ nexus-distributed-systems/
 │   ├── infrastructure/
 │   ├── failure-testing/
 │   ├── decisions/
+│   ├── evidence/           # screenshots, one folder per phase
 │   └── KNOWN_LIMITATIONS.md
 │
 ├── tests/
@@ -638,6 +639,7 @@ Architecture and engineering documentation is maintained under `docs/`:
 | `docs/infrastructure/` | Phase test results and verification evidence |
 | `docs/failure-testing/` | Failure experiments and recovery findings |
 | `docs/decisions/` | Architecture Decision Records (ADRs) |
+| `docs/evidence/` | Verification screenshots, one folder per phase (`P<phase>-<nn>_<Title>.png`) |
 | `docs/KNOWN_LIMITATIONS.md` | Known limitations and production hardening still required |
 
 Documentation reflects the actual implementation, including design decisions, verification results and known limitations.
